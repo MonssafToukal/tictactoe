@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 rand = "0.8.5"
+crossterm = "0.27"
 
 [[bin]]
 name = "tictactoe"
