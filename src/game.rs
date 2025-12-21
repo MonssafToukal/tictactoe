@@ -1,17 +1,30 @@
-use std::{
-    fmt,
-    io::{self},
-};
+use crossterm::ExecutableCommand;
+use crossterm::cursor::MoveTo;
+use crossterm::terminal::{Clear, ClearType};
+use std::time::Duration;
+use std::{fmt, thread};
+use std::io;
+use std::io::Write;
 
 const N_CELLS: usize = 9;
 
+fn clear_screen() -> io::Result<()> {
+    let mut stdout = io::stdout();
+
+    // 1. Clear the entire screen
+    stdout.execute(Clear(ClearType::All))?;
+    // 2. Move the cursor to the top left (0, 0)
+    stdout.execute(MoveTo(0, 0))?;
+    // Ensure the commands are flushed to the terminal immediately
+    stdout.flush()?;
+    return Ok(());
+}
+
 #[derive(Debug)]
 pub enum GameState {
+    OnGoing,
     Draw,
-    P1Turn,
-    P2Turn,
-    Winner1,
-    Winner2,
+    Win,
 }
 
 #[derive(Debug)]
@@ -27,39 +40,42 @@ impl Player {
             Player::P2 => 'O',
         }
     }
-    fn to_array() -> [Player; 2] {
-        return [Player::P1, Player::P2];
-    }
 }
 
-impl GameState {
-    pub fn print(&self) -> () {
+impl fmt::Display for Player {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            GameState::Draw => println!("It's a draw!"),
-            GameState::P1Turn => println!("Player 1's turn"),
-            GameState::P2Turn => println!("Player 2's turn"),
-            GameState::Winner1 => println!("Player 1 is the winner!"),
-            GameState::Winner2 => println!("Player 2 is the winner!"),
+            Player::P1 => write!(f, "Player 1"),
+            Player::P2 => write!(f, "Player 2"),
         }
     }
 }
+
+// impl GameState {
+// }
 
 #[derive(Debug)]
 pub struct Game {
     state: GameState,
     board: [char; N_CELLS],
+    current_player: Player,
 }
 
 impl Game {
     pub fn new() -> Game {
         return Game {
-            state: GameState::P1Turn,
+            state: GameState::OnGoing,
             board: [' '; N_CELLS],
+            current_player: Player::P1,
         };
+    }
+    pub fn print(&self) -> () {
+        clear_screen().unwrap();
+        println!("{}", self.display_board());
     }
 
     pub fn get_pos() -> Result<(i8, i8), String> {
-        println!("please input the move: x,y");
+        println!("please input the move: y,x");
         let mut move_pos = String::new();
         io::stdin()
             .read_line(&mut move_pos)
@@ -86,10 +102,6 @@ impl Game {
         return Ok((x, y));
     }
 
-    pub fn print_state(&self) -> () {
-        self.state.print();
-    }
-
     pub fn get_board(&self) -> &[char] {
         return &self.board;
     }
@@ -100,117 +112,103 @@ impl Game {
         }
     }
 
-    pub fn is_done(&self) -> bool {
-        match self.state {
-            GameState::Draw => return true,
-            GameState::P1Turn => return false,
-            GameState::P2Turn => return false,
-            GameState::Winner1 => return true,
-            GameState::Winner2 => return true,
-        }
-    }
+    // pub fn is_done(&self) -> bool {
+    //     match self.state {
+    //         GameState::OnGoing => false,
+    //         GameState::Draw => true,
+    //         GameState::Win => true,
+    //     }
+    // }
 
-    pub fn handle(&mut self) -> () {
+    pub fn handle(&mut self) -> Result<(),String> {
         match self.state {
-            GameState::Draw => return (),
-            GameState::P1Turn => self.update_board(Player::P1),
-            GameState::P2Turn => self.update_board(Player::P2),
-            GameState::Winner1 => return (),
-            GameState::Winner2 => return (),
+            GameState::OnGoing => self.handle_ongoing()?,
+            GameState::Draw => self.handle_draw(),
+            GameState::Win => self.handle_win(),
         }
-        // The board is full
-        
-    }
-
-    fn update_board(&mut self, player: Player) {
-        let (x, y) = match Self::get_pos() {
-            Ok(t) => t,
-            Err(e) => {
-                println!("{}", e);
-                return;
+        if self.is_winner() {
+            self.state = GameState::Win;
+        } else if !self.board.contains(&' ') {
+            self.state = GameState::Draw;
+        } else {
+            match self.current_player {
+                Player::P1 => self.current_player = Player::P2,
+                Player::P2 => self.current_player = Player::P1,
             }
-        };
-        let c = player.get_char();
+        }
+        return Ok(());
+    }
+
+    fn update_board(&mut self) -> Result<(),String> {
+        let (y, x) = Self::get_pos()?;
+        let c = self.current_player.get_char();
         let index = ((y - 1) * 3 + (x - 1)) as usize;
+        if self.board[index] != ' ' {
+           return Err("the other player already played here. Try Again".to_string());
+        }
         self.board[index] = c;
+        return Ok(());
     }
 
-    fn is_winner(&self) -> Result<Player, ()>{
-       for p in Player::to_array() {
-           if self.horizontal_match(&p) {
-               return Ok(p)
-           } else if self.vertical_match(p)  {
-               return Ok(p)
-           } else if self.diagonal_match(p) {
-               return Ok(p)
-           }
-       } 
-        return Err(());
-    }
-
-    fn horizontal_match(&self, p: Player) -> bool {
-        for y in 1..=3 {
-            let mut is_equal = true;
-            for x in 1..=3 {
-                let index = ((y - 1) * 3 + (x - 1)) as usize;
-                if self.board[index] != p.get_char() {
-                   is_equal = false;
-                    break;
-                }
-            }
-            if is_equal {
-                return true
-            }
+    fn is_winner(&self) -> bool {
+        if self.horizontal_match() {
+            return true;
+        } else if self.vertical_match() {
+            return true;
+        } else if self.diagonal_match() {
+            return true;
         }
-        return false
+        return false;
     }
 
-    fn vertical_match(&self, p: Player) -> bool {
-        for x in 1..=3 {
-            let mut is_equal = true;
-            for y in 1..=3 {
-                let index = ((y - 1) * 3 + (x - 1)) as usize;
-                if self.board[index] != p.get_char() {
-                   is_equal = false;
-                    break;
-                }
-            }
-            if is_equal {
-                return true
-            }
+    fn horizontal_match(&self) -> bool {
+        let arr = self.get_board();
+        let rows = [[arr[0],arr[1],arr[2]], [arr[3],arr[4],arr[5]], [arr[6],arr[7],arr[8]]];
+
+        return rows.iter().any(|r| r.iter().all(|c| c == &self.current_player.get_char()));
+    }
+
+    fn vertical_match(&self) -> bool {
+        let arr = self.get_board();
+        let rows = [[arr[0],arr[3],arr[6]], [arr[1],arr[4],arr[7]], [arr[2],arr[5],arr[8]]];
+
+        return rows.iter().any(|r| r.iter().all(|c| c == &self.current_player.get_char()));
+    }
+
+    fn diagonal_match(&self) -> bool {
+        if self.left_diagonal_match() || self.right_diagonal_match() {
+            return true;
         }
-        return false
+        return false;
     }
 
-    fn diagonal_match(&self, p: Player) -> bool {
-        //left diagonal
-        let right_diagonal = [self.board[2], self.board[4], self.board[6]];
-        if self.left_diagonal_match(p) || self.right_diagonal_match(p) {
-            return true
-        }
-        return false
+    fn right_diagonal_match(&self) -> bool {
+        let arr = self.get_board();
+        let right_diagonal = [arr[0], arr[4], arr[8]];
+        return right_diagonal.iter().all(|c| c == &self.current_player.get_char());
     }
 
-    fn right_diagonal_match(&self, p: Player) -> bool {
-        let right_diagonal = [self.board[0], self.board[4], self.board[8]];
-        for elem in right_diagonal {
-           if elem != p.get_char() {
-               return false
-           }
-        }
-        return true
+    fn left_diagonal_match(&self) -> bool {
+        let left_diagonal = [self.board[2], self.board[4], self.board[6]];
+        return left_diagonal.iter().all(|c| c == &self.current_player.get_char());
     }
 
-    fn left_diagonal_match(&self, p: Player) -> bool {
-        let left_diagonal = [self.board[0], self.board[4], self.board[8]];
-        for elem in left_diagonal {
-           if elem != p.get_char() {
-               return false
-           }
-        }
-        return true
+    fn handle_win(&self) {
+        clear_screen().unwrap();
+        println!("Congratulations! {} wins!", self.current_player);
+        thread::sleep(Duration::from_millis(300));
     }
 
+    fn handle_draw(&self) {
+        clear_screen().unwrap();
+        println!("It's a draw! Better luck next time!");
+        thread::sleep(Duration::from_millis(300));
+    }
+
+    fn handle_ongoing(&mut self) -> Result<(), String> {
+        self.print();
+        self.update_board()
+    }
 }
 
 pub struct BoardDisplay<'a> {
